@@ -1,6 +1,7 @@
 import 'dotenv/config';
-import { Server } from "@modelcontextprotocol/sdk/server";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio";
+import { z } from "zod";
 
 // Canonical naming
 const CANONICAL_ID = "rust-docs-mcp";
@@ -67,7 +68,7 @@ async function fetchWithTimeout(url: string, timeoutMs: number, userAgent?: stri
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res: globalThis.Response = await fetch(url, {
       signal: controller.signal,
       headers: userAgent ? { 'user-agent': userAgent } : undefined,
     } as any);
@@ -172,79 +173,33 @@ async function crawlAll(args: {
 }
 
 // Create server
-const server = new Server({
-  name: serverName,
-  version: serverVersion,
-});
+const mcp = new McpServer({ name: serverName, version: serverVersion });
 
 // Tool: crawl_and_list_urls
-server.addTool({
-  name: "crawl_and_list_urls",
-  description:
-    "Crawls pages under the given root URL and returns the list of all discovered URLs (unique, sorted).",
-  inputSchema: {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      rootUrl: {
-        type: "string",
-        description: "Root URL to crawl",
-        default: "https://doc.rust-lang.org/book/",
-      },
-      maxDepth: {
-        type: "integer",
-        minimum: 0,
-        default: 4,
-        description: "Maximum crawl depth (0 = only root)",
-      },
-      maxPages: {
-        type: "integer",
-        minimum: 1,
-        default: 2000,
-        description: "Maximum number of pages to discover",
-      },
-      sameHost: {
-        type: "boolean",
-        default: true,
-        description: "Restrict to the same host as rootUrl",
-      },
-      samePathPrefix: {
-        type: "boolean",
-        default: true,
-        description: "Restrict to URLs whose path starts with rootUrl's path",
-      },
-      userAgent: {
-        type: "string",
-        default: `${CANONICAL_ID}/0.1 (+MCP)`,
-        description: "Custom User-Agent header",
-      },
-      timeoutMs: {
-        type: "integer",
-        default: 15000,
-        description: "Per-request timeout in milliseconds",
-      },
-      concurrency: {
-        type: "integer",
-        minimum: 1,
-        maximum: 32,
-        default: 8,
-        description: "Maximum concurrent fetches",
-      },
-    },
+mcp.tool(
+  "crawl_and_list_urls",
+  "Crawls pages under the given root URL and returns the list of all discovered URLs (unique, sorted).",
+  {
+    rootUrl: z.string().default("https://doc.rust-lang.org/book/"),
+    maxDepth: z.number().int().min(0).default(4),
+    maxPages: z.number().int().min(1).default(2000),
+    sameHost: z.boolean().default(true),
+    samePathPrefix: z.boolean().default(true),
+    userAgent: z.string().default(`${CANONICAL_ID}/0.1 (+MCP)`),
+    timeoutMs: z.number().int().default(15000),
+    concurrency: z.number().int().min(1).max(32).default(8),
   },
-  handler: async (input: any) => {
-    const args = {
-      rootUrl: input?.rootUrl ?? "https://doc.rust-lang.org/book/",
-      maxDepth: typeof input?.maxDepth === 'number' ? input.maxDepth : 4,
-      maxPages: typeof input?.maxPages === 'number' ? input.maxPages : 2000,
-      sameHost: input?.sameHost !== undefined ? !!input.sameHost : true,
-      samePathPrefix: input?.samePathPrefix !== undefined ? !!input.samePathPrefix : true,
-      userAgent: input?.userAgent ?? `${CANONICAL_ID}/0.1 (+MCP)`,
-      timeoutMs: typeof input?.timeoutMs === 'number' ? input.timeoutMs : 15000,
-      concurrency: typeof input?.concurrency === 'number' ? input.concurrency : 8,
-    };
-
-    const result = await crawlAll(args);
+  async (args: any) => {
+    const result = await crawlAll({
+      rootUrl: args.rootUrl,
+      maxDepth: args.maxDepth,
+      maxPages: args.maxPages,
+      sameHost: args.sameHost,
+      samePathPrefix: args.samePathPrefix,
+      userAgent: args.userAgent,
+      timeoutMs: args.timeoutMs,
+      concurrency: args.concurrency,
+    });
     lastCrawl = result;
     return {
       content: [
@@ -263,15 +218,14 @@ server.addTool({
         },
       ],
     };
-  },
-});
+  }
+);
 
 // Tool: list_cached_urls
-server.addTool({
-  name: "list_cached_urls",
-  description: "Returns the URLs from the last successful crawl (without crawling again).",
-  inputSchema: { type: "object", additionalProperties: false, properties: {} },
-  handler: async () => {
+mcp.tool(
+  "list_cached_urls",
+  "Returns the URLs from the last successful crawl (without crawling again).",
+  async () => {
     if (!lastCrawl) {
       return {
         content: [
@@ -296,27 +250,22 @@ server.addTool({
         },
       ],
     };
-  },
-});
+  }
+);
 
 // Tool: get_page_content
-server.addTool({
-  name: "get_page_content",
-  description: "Fetches and returns the HTML content for a specific page URL.",
-  inputSchema: {
-    type: "object",
-    additionalProperties: false,
-    required: ["url"],
-    properties: {
-      url: { type: "string", description: "Absolute page URL to fetch" },
-      timeoutMs: { type: "integer", default: 15000 },
-      userAgent: { type: "string", default: `${CANONICAL_ID}/0.1 (+MCP)` },
-    },
+mcp.tool(
+  "get_page_content",
+  "Fetches and returns the HTML content for a specific page URL.",
+  {
+    url: z.string(),
+    timeoutMs: z.number().int().default(15000),
+    userAgent: z.string().default(`${CANONICAL_ID}/0.1 (+MCP)`),
   },
-  handler: async (input: any) => {
-    const url = String(input.url);
-    const timeoutMs = typeof input?.timeoutMs === 'number' ? input.timeoutMs : 15000;
-    const userAgent = input?.userAgent ?? `${CANONICAL_ID}/0.1 (+MCP)`;
+  async (args: any) => {
+    const url = args.url;
+    const timeoutMs = args.timeoutMs;
+    const userAgent = args.userAgent;
     try {
       const html = await fetchWithTimeout(url, timeoutMs, userAgent);
       return { content: [{ type: 'text', text: html }] };
@@ -327,13 +276,12 @@ server.addTool({
         ],
       };
     }
-  },
-});
+  }
+);
 
 // Connect via stdio
 const transport = new StdioServerTransport();
-server.connect(transport).catch((err: unknown) => {
+mcp.connect(transport).catch((err: unknown) => {
   console.error(`${CANONICAL_DISPLAY} failed to start:`, err);
   process.exit(1);
 });
-
